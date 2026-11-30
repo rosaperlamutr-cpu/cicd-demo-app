@@ -85,7 +85,7 @@ pipeline {
         stage('Verify') {
             when { expression { params.DEPLOY } }
             steps {
-                sh "curl --fail http://127.0.0.1:${params.APP_PORT}/health"
+                sh "docker exec student-app python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/health')\""
             }
         }
     }
