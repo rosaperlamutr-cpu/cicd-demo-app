@@ -1,17 +1,56 @@
 ---
-- name: Deploy application container locally
+- name: Blue-Green deploy student-app
   hosts: localhost
   connection: local
   gather_facts: false
-  collections:
-    - community.docker
+  vars:
+    color: "{{ deploy_color | default('blue') }}"
+    target_port: "{{ 8081 if color == 'blue' else 8082 }}"
+    container_name: "student-app-{{ color }}"
+    image_name: "student-app:{{ build_number }}-{{ short_sha }}"
+    bad_release: "{{ bad_release | default('false') }}"
 
   tasks:
-    - name: Ensure the application container is running
+    - name: Remove old container of this color
       community.docker.docker_container:
-        name: student-app
-        image: "student-app:{{ build_number }}-{{ short_sha }}"
+        name: "{{ container_name }}"
+        state: absent
+        force_kill: true
+
+    - name: Run new container in selected color
+      community.docker.docker_container:
+        name: "{{ container_name }}"
+        image: "{{ image_name }}"
         state: started
         restart_policy: unless-stopped
-        published_ports:
-          - "127.0.0.1:{{ host_port }}:8080"
+        ports:
+          - "127.0.0.1:{{ target_port }}:8080"
+
+    - name: Simulate broken release
+      command: docker stop {{ container_name }}
+      when: bad_release | bool
+
+    - name: Healthcheck new container
+      command: >
+        docker exec {{ container_name }}
+        python -c "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"
+      register: health
+      retries: 3
+      delay: 1
+      until: health.rc == 0
+
+    - name: Switch Nginx config to new color
+      copy:
+        dest: "/lab2/nginx-conf/bg.conf"
+        unsafe_writes: yes
+        content: |
+          server {
+              listen 8080;
+              server_name _;
+              location / {
+                  proxy_pass http://127.0.0.1:{{ target_port }};
+              }
+          }
+
+    - name: Reload Nginx container
+      command: docker exec nginx-bg nginx -s reload
